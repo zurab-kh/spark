@@ -112,10 +112,17 @@ internal sealed class VideoJob : IDownloadJob
             ?? await _tools.EnsureAsync(text => _statusText = text ?? StartingText, ct).ConfigureAwait(false);
         _statusText = StartingText;
 
-        var args = YtDlp.Arguments(new Uri(State.OriginalUrl), Quality, folder, temp, tools);
-        _log.Info($"video {Name}: yt-dlp {string.Join(' ', args)}");
-        var code = await _run(tools.YtDlp, args, OnStdout, OnStderr, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
+        var fallback = _tools.UseSignInFallback;
+        var code = await RunYtDlpAsync(tools, folder, temp, fallback, ct).ConfigureAwait(false);
+        if (code != 0 && !fallback && YtDlp.IsBotCheck(_lastError))
+        {
+            // YouTube wants a sign-in from this IP: the embedded and mobile players still get the video.
+            _log.Warn($"video {Name}: YouTube asks to sign in, retrying with {YtDlp.SignInFallbackClients}");
+            _tools.RememberSignInRequired();
+            _lastError = null;
+            _statusText = StartingText;
+            code = await RunYtDlpAsync(tools, folder, temp, signInFallback: true, ct).ConfigureAwait(false);
+        }
 
         if (code == 0 && (_finalPath is null || !File.Exists(_finalPath)))
         {
@@ -141,6 +148,15 @@ internal sealed class VideoJob : IDownloadJob
         TryDeleteFolder(temp);
         _log.Info($"video done {Name}: {State.TotalBytes} bytes in {_finalPath}");
         return new JobOutcome(DownloadStatus.Completed, null, _finalPath);
+    }
+
+    private async Task<int> RunYtDlpAsync(VideoToolPaths tools, string folder, string temp, bool signInFallback, CancellationToken ct)
+    {
+        var args = YtDlp.Arguments(new Uri(State.OriginalUrl), Quality, folder, temp, tools, signInFallback);
+        _log.Info($"video {Name}: yt-dlp {string.Join(' ', args)}");
+        var code = await _run(tools.YtDlp, args, OnStdout, OnStderr, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return code;
     }
 
     /// <summary>The newest finished file of this video («… [ID].mp4») in <paramref name="folder"/>, or null.</summary>

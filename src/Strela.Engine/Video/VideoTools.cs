@@ -29,6 +29,15 @@ internal sealed partial class VideoTools
     private readonly ToolRunner _run;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _updateChecked;
+    private long _signInFallbackUntil;   // DateTime.UtcNow.Ticks
+
+    /// <summary>Сколько помнить, что YouTube требует вход с этого IP: следующие видео сразу идут через запасные клиенты.</summary>
+    internal static readonly TimeSpan SignInFallbackFor = TimeSpan.FromHours(1);
+
+    /// <summary>Недавно YouTube требовал вход («not a bot»): качать сразу через <see cref="YtDlp.SignInFallbackClients"/>.</summary>
+    public bool UseSignInFallback => DateTime.UtcNow.Ticks < Interlocked.Read(ref _signInFallbackUntil);
+
+    public void RememberSignInRequired() => Interlocked.Exchange(ref _signInFallbackUntil, (DateTime.UtcNow + SignInFallbackFor).Ticks);
 
     public VideoTools(string folder, HttpClient http, IStrelaLog log, ToolRunner run)
     {

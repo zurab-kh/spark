@@ -12,14 +12,36 @@ internal static class YtDlp
     internal const string InfoTag = "[spark-info]";
     internal const string FileTag = "[spark-file]";
 
+    /// <summary>
+    /// Сколько кусков потока качать одновременно. Один запрос к googlevideo YouTube отдаёт медленно (3–11 МБ/с),
+    /// 16 параллельных — в 3–8 раз быстрее (замер: HLS 1080p 3.5 → 29 МБ/с, https 360p 11 → 37 МБ/с).
+    /// </summary>
+    internal const int ConcurrentFragments = 16;
+
+    /// <summary>
+    /// Клиенты на случай, когда YouTube для этого IP требует вход («confirm you're not a bot»): обычные клиенты
+    /// тогда получают LOGIN_REQUIRED, а встроенный плеер (web_embedded, HLS до 1080p) и мобильный сайт (mweb) — нет.
+    /// </summary>
+    internal const string SignInFallbackClients = "default,web_embedded,mweb";
+
     /// <summary>Сортировка форматов: выше разрешение, при равном — H.264 и AAC (играют везде, в том числе в QuickTime).</summary>
     private static string Sort(int? maxHeight) => $"res{(maxHeight is { } h ? ":" + h : "")},fps,vcodec:h264,acodec:m4a";
 
-    public static List<string> Arguments(Uri url, VideoQuality quality, string folder, string tempFolder, VideoToolPaths tools)
+    /// <summary>
+    /// «formats=dashy» превращает обычные https-потоки YouTube в DASH из кусков по диапазонам байт — тогда и их
+    /// качают <see cref="ConcurrentFragments"/> соединений, а не одно.
+    /// </summary>
+    internal static string ExtractorArgs(bool signInFallback) =>
+        "youtube:" + (signInFallback ? $"player_client={SignInFallbackClients};" : "") + "formats=dashy";
+
+    public static List<string> Arguments(Uri url, VideoQuality quality, string folder, string tempFolder, VideoToolPaths tools,
+                                         bool signInFallback = false)
     {
         var args = new List<string>
         {
             "--ignore-config", "--no-playlist", "--newline", "--progress", "--color", "never", "--no-mtime", "--continue",
+            "--concurrent-fragments", ConcurrentFragments.ToString(CultureInfo.InvariantCulture),
+            "--extractor-args", ExtractorArgs(signInFallback),
             // Иначе на Windows вывод (название, путь к файлу) идёт в кодировке ANSI, и кириллица превращается в «�».
             "--encoding", "utf-8",
             "--progress-template",
@@ -92,6 +114,9 @@ internal static class YtDlp
     /// <summary>yt-dlp печатает байты целыми или дробными («1234.0»), неизвестное — «NA» или «None».</summary>
     private static long? Number(string s) =>
         double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d >= 0 ? (long)d : null;
+
+    /// <summary>YouTube не отдал видео без входа («Sign in to confirm you're not a bot»): стоит попробовать запасные клиенты.</summary>
+    public static bool IsBotCheck(string? error) => error is not null && error.Contains("not a bot", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Последняя строка «ERROR: …» из stderr → понятная пользователю причина.</summary>
     public static string ErrorText(string? error)

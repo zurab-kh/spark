@@ -84,6 +84,10 @@ public class YtDlpTests
         Assert.Equal("utf-8", best[best.IndexOf("--encoding") + 1]);
         Assert.Equal("/tools/ffmpeg", best[best.IndexOf("--ffmpeg-location") + 1]);
         Assert.Equal("deno:/tools/deno", best[best.IndexOf("--js-runtimes") + 1]);
+        Assert.Equal("16", best[best.IndexOf("--concurrent-fragments") + 1]);
+        Assert.Equal("youtube:formats=dashy", best[best.IndexOf("--extractor-args") + 1]);
+        var fallback = YtDlp.Arguments(url, VideoQuality.Best, "/dl", "/t", Tools, signInFallback: true);
+        Assert.Equal("youtube:player_client=default,web_embedded,mweb;formats=dashy", fallback[fallback.IndexOf("--extractor-args") + 1]);
 
         Assert.Contains("res:1080,fps,vcodec:h264,acodec:m4a", YtDlp.Arguments(url, VideoQuality.P1080, "/dl", "/t", Tools));
         Assert.Contains("res:720,fps,vcodec:h264,acodec:m4a", YtDlp.Arguments(url, VideoQuality.P720, "/dl", "/t", Tools));
@@ -248,6 +252,49 @@ public sealed class VideoManagerTests : IAsyncLifetime
 
         var snap = (await WaitFor(manager, s => s.Single().Status == DownloadStatus.Error)).Single();
         Assert.Equal("Это приватное видео", snap.StatusText);
+    }
+
+    [Fact]
+    public async Task BotCheck_IsRetriedWithFallbackClients_AndRemembered()
+    {
+        _script = async (args, stdout, stderr, ct) =>
+        {
+            if (args.Any(a => a.Contains("player_client=", StringComparison.Ordinal)))
+                return await SucceedAsync(args, stdout, stderr, ct);
+            await Task.Yield();
+            stderr($"ERROR: [youtube] {VideoId}: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies");
+            return 1;
+        };
+        var manager = await NewManager();
+        var first = manager.Add(new DownloadRequest(new Uri($"https://youtu.be/{VideoId}")));
+        await WaitFor(manager, s => s.Single().Status == DownloadStatus.Completed);
+        Assert.Equal(2, _calls.Count);
+        Assert.DoesNotContain(_calls[0], a => a.Contains("player_client=", StringComparison.Ordinal));
+        Assert.Contains(_calls[1], a => a.Contains("player_client=default,web_embedded,mweb", StringComparison.Ordinal));
+
+        // The next video goes straight to the fallback clients: no wasted first attempt.
+        await manager.RemoveAsync(first, deleteFile: true);
+        manager.Add(new DownloadRequest(new Uri($"https://youtu.be/{VideoId}")));
+        await WaitFor(manager, s => s.Single().Status == DownloadStatus.Completed);
+        Assert.Equal(3, _calls.Count);
+        Assert.Contains(_calls[2], a => a.Contains("player_client=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BotCheck_ThatFallbackCannotPass_EndsInExplainedError()
+    {
+        _script = async (_, _, stderr, _) =>
+        {
+            await Task.Yield();
+            stderr($"ERROR: [youtube] {VideoId}: Sign in to confirm you’re not a bot");
+            return 1;
+        };
+        var manager = await NewManager();
+        manager.Add(new DownloadRequest(new Uri($"https://youtu.be/{VideoId}")));
+
+        var snap = (await WaitFor(manager, s => s.Single().Status == DownloadStatus.Error)).Single();
+        Assert.Equal(2, _calls.Count);
+        Assert.StartsWith("YouTube просит подтвердить", snap.StatusText);
     }
 
     [Fact]
