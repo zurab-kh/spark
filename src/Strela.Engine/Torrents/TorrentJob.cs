@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using MonoTorrent;
 using MonoTorrent.Client;
+using MonoTorrent.Trackers;
 using Strela.Engine.Http;
 using Strela.Engine.Jobs;
 using Strela.Engine.Manager;
@@ -19,6 +21,12 @@ internal sealed class TorrentJob : IDownloadJob
     internal const string SearchingText = "Поиск пиров…";
     internal const string CheckingText = "Проверка файлов…";
     internal const string NoMetadataText = "Не удалось получить метаданные торрента";
+    /// <summary>
+    /// Ни один трекер не ответил, DHT не получил ни байта, пиров нет: так бывает, когда сеть или VPN режет
+    /// BitTorrent (многие VPN разрешают P2P только на отдельных серверах). Без подсказки это выглядело бы как
+    /// бесконечный «Поиск пиров…».
+    /// </summary>
+    internal const string BlockedText = "Трекеры и DHT не отвечают: сеть или VPN блокирует торренты";
     internal const string DuplicateText = "Этот торрент уже есть в списке";
     private const string DiskFullText = "Нет места на диске";
     private const int MaxTorrentFileBytes = 20 << 20;
@@ -70,6 +78,7 @@ internal sealed class TorrentJob : IDownloadJob
         State.Status = DownloadStatus.Downloading;
         State.Error = null;
         _statusText = SearchingText;
+        _runClock.Restart();
         JobOutcome outcome;
         try
         {
@@ -266,7 +275,7 @@ internal sealed class TorrentJob : IDownloadJob
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new JobFailedException(new JobOutcome(DownloadStatus.Error, NoMetadataText));
+            throw new JobFailedException(new JobOutcome(DownloadStatus.Error, LooksBlocked(manager) ? BlockedText : NoMetadataText));
         }
         finally
         {
@@ -366,8 +375,8 @@ internal sealed class TorrentJob : IDownloadJob
         _statusText = m.State switch
         {
             TorrentState.Hashing or TorrentState.HashingPaused or TorrentState.FetchingHashes => CheckingText,
-            _ when !m.HasMetadata || m.State is TorrentState.Metadata or TorrentState.Starting => SearchingText,
-            _ when m.Peers.Seeds + m.Peers.Leechs == 0 => SearchingText,
+            _ when !m.HasMetadata || m.State is TorrentState.Metadata or TorrentState.Starting => Searching(m),
+            _ when m.Peers.Seeds + m.Peers.Leechs == 0 => Searching(m),
             _ => $"сиды {m.Peers.Seeds} · пиры {m.Peers.Leechs}",
         };
 
@@ -388,6 +397,34 @@ internal sealed class TorrentJob : IDownloadJob
             _sessionBase = verified - received;
         var shown = Math.Max(verified, Math.Min(size, _sessionBase.Value + received));
         Interlocked.Exchange(ref _downloaded, shown);
+    }
+
+    private string Searching(TorrentManager m) => LooksBlocked(m) ? BlockedText : SearchingText;
+
+    private readonly Stopwatch _runClock = new();
+
+    /// <summary>
+    /// Long enough without a single answer from anywhere: no tracker said Ok, DHT received nothing, no peer is known
+    /// and no data came (web seeds count). Any one answer means the network lets torrents through.
+    /// </summary>
+    private bool LooksBlocked(TorrentManager m)
+    {
+        if (_runClock.Elapsed < _options.TorrentBlockedAfter || m.Peers.Available > 0 || m.Monitor.DataBytesReceived > 0)
+            return false;
+        try
+        {
+            var trackers = m.TrackerManager.Tiers.SelectMany(t => t.Trackers).ToList();
+            var dhtOn = _options.TorrentDht && m.Torrent?.IsPrivate != true;
+            if (trackers.Count == 0 && !dhtOn)
+                return false;   // nobody to ask: not a block, just a torrent without sources
+            var trackerAnswered = trackers.Any(tr => tr.Status == TrackerState.Ok);
+            var dhtAnswered = dhtOn && m.Engine?.Dht is { } dht && dht.Monitor.BytesReceived > 0;
+            return !trackerAnswered && !dhtAnswered;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;   // the torrent is being stopped
+        }
     }
 
     private long? _sessionBase;   // verified bytes minus bytes received when the download phase began

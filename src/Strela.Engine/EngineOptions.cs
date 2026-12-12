@@ -7,7 +7,7 @@ public sealed record EngineOptions
 {
     public required string DownloadFolder { get; init; }
     public required string StateFolder { get; init; }
-    /// <summary>Connections per file: 1..32 fixed, 0 = auto (start with 8, +50% while it pays off, up to 32).</summary>
+    /// <summary>Connections per file: 1..32 fixed, 0 = auto (start with 16, +50% while it pays off, up to 32).</summary>
     public int ConnectionsPerFile { get; init; } = 0;
     /// <summary>Auto mode: how often throughput is measured and connections may be added.</summary>
     public TimeSpan AutoTuneInterval { get; init; } = TimeSpan.FromSeconds(1.5);
@@ -33,6 +33,8 @@ public sealed record EngineOptions
     public bool TorrentLocalPeerDiscovery { get; init; } = true;
     /// <summary>UPnP / NAT-PMP port mapping.</summary>
     public bool TorrentPortForwarding { get; init; } = true;
+    /// <summary>No tracker, DHT node or peer answered for this long: the status says the network blocks torrents.</summary>
+    internal TimeSpan TorrentBlockedAfter { get; init; } = TimeSpan.FromSeconds(45);
     /// <summary>A magnet link that gets no metadata in this time ends in Error.</summary>
     public TimeSpan TorrentMetadataTimeout { get; init; } = TimeSpan.FromMinutes(5);
 

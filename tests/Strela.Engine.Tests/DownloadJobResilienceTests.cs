@@ -71,8 +71,9 @@ public sealed class DownloadJobResilienceTests : IAsyncLifetime
     [Fact]
     public async Task Auto_MaxConcurrent6_StaysWithinServerLimit()
     {
-        // Auto starts with 8 against a server that admits 6: two get 503 and leave, the host ceiling drops,
-        // and auto never grows past it. After the first reject at most 6 + 1 (a reject still in flight) are open.
+        // Auto starts with 16 against a server that admits 6: ten get 503 and leave, the host ceiling drops,
+        // and auto never grows past it. The server never serves more than 6; after the first reject the job may
+        // still hold the other rejects in flight (16 at most), but never opens more.
         var content = TestData.Random(32 * MB, 24);
         var url = _server.AddFile("a.bin", content, new ServeOptions(BytesPerSecondPerConnection: 2 * OneMBps, MaxConcurrent: 6));
         var options = Options() with { ConnectionsPerFile = 0, AutoTuneInterval = TimeSpan.FromSeconds(0.5) };
@@ -102,8 +103,8 @@ public sealed class DownloadJobResilienceTests : IAsyncLifetime
         Assert.Equal(TestData.Sha256(content), TestData.Sha256(outcome.FinalPath!));
         Assert.True(LogHas("throttle"), "the server never rejected a connection");
         Assert.True(_server.MaxConcurrentSeen(url) <= 6, $"server saw {_server.MaxConcurrentSeen(url)}");
-        Assert.True(maxAfterReject <= 6 + 1, $"{maxAfterReject} open after the first reject; {autoLog}");
-        Assert.Equal(8, job.PeakWorkers);   // never grew past the start
+        Assert.True(maxAfterReject <= 16, $"{maxAfterReject} open after the first reject; {autoLog}");
+        Assert.Equal(16, job.PeakWorkers);   // never grew past the start
     }
 
     [Fact]

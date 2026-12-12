@@ -26,18 +26,21 @@ namespace Strela.Engine.Jobs;
 /// Order: saver → _workersLock → _segmentsLock → Segment.
 /// </para>
 /// <para>
-/// Auto mode (<see cref="EngineOptions.ConnectionsPerFile"/> = 0): start with 8 connections; every
-/// <see cref="EngineOptions.AutoTuneInterval"/> add half as many again (8 → 12 → 18 → 27 → 32; new workers steal tails)
+/// Auto mode (<see cref="EngineOptions.ConnectionsPerFile"/> = 0): start with 16 connections; every
+/// <see cref="EngineOptions.AutoTuneInterval"/> add half as many again (16 → 24 → 32; new workers steal tails)
 /// while at least 8 MB remain and the last step raised throughput by ≥ 10%; once a step does not pay off the count is
 /// frozen. Half, not double: a step past what the server tolerates costs a wave of 429s.
 /// Never above 32 or the host's ceiling.
+/// 16, not 8, to start: over a VPN or a far server (RTT 100–200 ms) a new connection spends its first 1–3 s in TCP
+/// slow start, so throughput comes from many connections at once rather than from waiting for each to ramp up.
+/// Measured through a 650 Mbit/s VPN on a 6 GB ISO: 8 at the start reached full speed only after ~10 s.
 /// </para>
 /// </summary>
 internal sealed class DownloadJob : IDownloadJob
 {
     private const string DiskFullText = "Нет места на диске";
     private const string StaleLinkText = "Ссылка устарела — обновите ссылку";
-    private const int AutoStartConnections = 8;
+    private const int AutoStartConnections = 16;
     private const int AutoMaxConnections = 32;
     private const long AutoMinRemainingBytes = 8L << 20;
     private const double AutoMinGrowth = 1.10;

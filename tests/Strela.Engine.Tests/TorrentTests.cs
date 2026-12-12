@@ -121,6 +121,25 @@ public sealed class TorrentTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task NothingAnswers_StatusSaysTorrentsAreBlocked_AndTheErrorToo()
+    {
+        // A tracker that never answers (nothing listens on its port), DHT off, no peers: what a VPN that cuts
+        // BitTorrent looks like. Without trackers at all it is not a block (see Magnet_NoPeers_FailsWithMetadataError).
+        var manager = await NewManager(Options((IPEndPoint?)null) with
+        {
+            TorrentBlockedAfter = TimeSpan.FromSeconds(1),
+            TorrentMetadataTimeout = TimeSpan.FromSeconds(4),
+        });
+        var hash = Convert.ToHexString(TestData.Random(20, 7));
+        var tracker = Uri.EscapeDataString($"http://127.0.0.1:{TorrentSeeder.FreePort()}/announce");
+        manager.Add(new DownloadRequest(new Uri($"magnet:?xt=urn:btih:{hash}&dn=blocked&tr={tracker}")));
+
+        await WaitFor(manager, s => s.Single().StatusText == TorrentJob.BlockedText);
+        var snap = (await WaitFor(manager, s => s.Single().Status == DownloadStatus.Error)).Single();
+        Assert.Equal(TorrentJob.BlockedText, snap.StatusText);
+    }
+
+    [Fact]
     public async Task Pause_KeepsData_ResumeFinishesWithoutDownloadingAgain()
     {
         var content = TestData.Random(10 * MB, 7);
