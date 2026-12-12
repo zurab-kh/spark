@@ -112,16 +112,20 @@ internal sealed class VideoJob : IDownloadJob
             ?? await _tools.EnsureAsync(text => _statusText = text ?? StartingText, ct).ConfigureAwait(false);
         _statusText = StartingText;
 
-        var fallback = _tools.UseSignInFallback;
-        var code = await RunYtDlpAsync(tools, folder, temp, fallback, ct).ConfigureAwait(false);
-        if (code != 0 && !fallback && YtDlp.IsBotCheck(_lastError))
+        var cookies = _options.YouTubeCookiesFile is { } file && File.Exists(file) ? file : null;
+        var access = !_tools.UseSignInFallback ? Access.Anonymous : cookies is not null ? Access.Account : Access.Embedded;
+        var code = await RunYtDlpAsync(tools, folder, temp, access, cookies, ct).ConfigureAwait(false);
+        while (code != 0 && NextAccess(access, cookies is not null, _lastError) is { } next)
         {
-            // YouTube wants a sign-in from this IP: the embedded and mobile players still get the video.
-            _log.Warn($"video {Name}: YouTube asks to sign in, retrying with {YtDlp.SignInFallbackClients}");
-            _tools.RememberSignInRequired();
+            // YouTube wants a sign-in: the user's account (cookies from the browser extension) gets everything; the
+            // embedded and mobile players still get the video up to 1080p without one.
+            _log.Warn($"video {Name}: YouTube asks to sign in ({access} failed), retrying as {next}");
+            if (YtDlp.IsBotCheck(_lastError))
+                _tools.RememberSignInRequired();
+            access = next;
             _lastError = null;
             _statusText = StartingText;
-            code = await RunYtDlpAsync(tools, folder, temp, signInFallback: true, ct).ConfigureAwait(false);
+            code = await RunYtDlpAsync(tools, folder, temp, access, cookies, ct).ConfigureAwait(false);
         }
 
         if (code == 0 && (_finalPath is null || !File.Exists(_finalPath)))
@@ -133,7 +137,9 @@ internal sealed class VideoJob : IDownloadJob
         }
         if (code != 0 || _finalPath is null || !File.Exists(_finalPath))
         {
-            var error = YtDlp.ErrorText(_lastError ?? (code == 0 ? "yt-dlp не сообщил, куда сохранил файл" : null));
+            var error = cookies is null && (YtDlp.IsBotCheck(_lastError) || YtDlp.IsAgeCheck(_lastError))
+                ? _options.YouTubeCookiesFile is null ? YtDlp.SignInHint : YtDlp.NoCookiesHint
+                : YtDlp.ErrorText(_lastError ?? (code == 0 ? "yt-dlp не сообщил, куда сохранил файл" : null));
             _log.Warn($"video {Name}: exit {code}: {_lastError}");
             return error == "Нет места на диске"
                 ? new JobOutcome(DownloadStatus.Paused, error)
@@ -150,13 +156,63 @@ internal sealed class VideoJob : IDownloadJob
         return new JobOutcome(DownloadStatus.Completed, null, _finalPath);
     }
 
-    private async Task<int> RunYtDlpAsync(VideoToolPaths tools, string folder, string temp, bool signInFallback, CancellationToken ct)
+    /// <summary>How yt-dlp asks YouTube: as is, with the user's account (cookies), or through the embedded/mobile players.</summary>
+    internal enum Access { Anonymous, Account, Embedded }
+
+    /// <summary>What to try after <paramref name="current"/> failed with <paramref name="error"/>; null = nothing helps.</summary>
+    internal static Access? NextAccess(Access current, bool haveCookies, string? error)
     {
-        var args = YtDlp.Arguments(new Uri(State.OriginalUrl), Quality, folder, temp, tools, signInFallback);
-        _log.Info($"video {Name}: yt-dlp {string.Join(' ', args)}");
-        var code = await _run(tools.YtDlp, args, OnStdout, OnStderr, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-        return code;
+        var bot = YtDlp.IsBotCheck(error);
+        var age = YtDlp.IsAgeCheck(error);
+        return current switch
+        {
+            Access.Anonymous when (bot || age) && haveCookies => Access.Account,
+            Access.Anonymous when bot => Access.Embedded,
+            Access.Account when bot => Access.Embedded,
+            _ => null,
+        };
+    }
+
+    private async Task<int> RunYtDlpAsync(VideoToolPaths tools, string folder, string temp, Access access, string? cookies,
+                                          CancellationToken ct)
+    {
+        // yt-dlp writes the cookie jar back when it exits: it gets its own copy, so parallel downloads and the
+        // extension's updates never overwrite each other.
+        string? copy = null;
+        if (access == Access.Account && cookies is not null)
+        {
+            copy = Path.Combine(temp, "cookies.txt");
+            File.Copy(cookies, copy, overwrite: true);
+        }
+        var running = _tools.BeginRun();
+        try
+        {
+            var args = YtDlp.Arguments(new Uri(State.OriginalUrl), Quality, folder, temp, tools,
+                                       signInFallback: access == Access.Embedded, cookiesFile: copy,
+                                       fragments: YtDlp.FragmentsFor(running));
+            _log.Info($"video {Name}: yt-dlp {string.Join(' ', args)}");
+            var code = await _run(tools.YtDlp, args, OnStdout, OnStderr, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return code;
+        }
+        finally
+        {
+            _tools.EndRun();
+            if (copy is not null)
+                TryDeleteFile(copy);
+        }
+    }
+
+    private void TryDeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Warn($"video: cannot delete {path}: {ex.Message}");
+        }
     }
 
     /// <summary>The newest finished file of this video («… [ID].mp4») in <paramref name="folder"/>, or null.</summary>

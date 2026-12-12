@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Strela.Engine.Manager;
 using Strela.Engine.Video;
 
@@ -84,10 +84,18 @@ public class YtDlpTests
         Assert.Equal("utf-8", best[best.IndexOf("--encoding") + 1]);
         Assert.Equal("/tools/ffmpeg", best[best.IndexOf("--ffmpeg-location") + 1]);
         Assert.Equal("deno:/tools/deno", best[best.IndexOf("--js-runtimes") + 1]);
-        Assert.Equal("16", best[best.IndexOf("--concurrent-fragments") + 1]);
+        Assert.Equal("24", best[best.IndexOf("--concurrent-fragments") + 1]);
+        Assert.Contains("--abort-on-unavailable-fragments", best);   // never a video with holes
+        Assert.Equal("20", best[best.IndexOf("--fragment-retries") + 1]);
+        Assert.Equal((24, 12, 8, 8), (YtDlp.FragmentsFor(1), YtDlp.FragmentsFor(2), YtDlp.FragmentsFor(3), YtDlp.FragmentsFor(10)));
         Assert.Equal("youtube:formats=dashy", best[best.IndexOf("--extractor-args") + 1]);
         var fallback = YtDlp.Arguments(url, VideoQuality.Best, "/dl", "/t", Tools, signInFallback: true);
         Assert.Equal("youtube:player_client=default,web_embedded,mweb;formats=dashy", fallback[fallback.IndexOf("--extractor-args") + 1]);
+        Assert.Equal(YtDlp.DashFirst, best[best.IndexOf("-f") + 1]);           // DASH: fast; HLS fragments get 401s
+        Assert.Equal("bv*+ba/b", fallback[fallback.IndexOf("-f") + 1]);       // the embedded player has HLS only
+        Assert.DoesNotContain("--cookies", best);
+        var account = YtDlp.Arguments(url, VideoQuality.Best, "/dl", "/t", Tools, cookiesFile: "/t/cookies.txt");
+        Assert.Equal("/t/cookies.txt", account[account.IndexOf("--cookies") + 1]);
 
         Assert.Contains("res:1080,fps,vcodec:h264,acodec:m4a", YtDlp.Arguments(url, VideoQuality.P1080, "/dl", "/t", Tools));
         Assert.Contains("res:720,fps,vcodec:h264,acodec:m4a", YtDlp.Arguments(url, VideoQuality.P720, "/dl", "/t", Tools));
@@ -294,7 +302,96 @@ public sealed class VideoManagerTests : IAsyncLifetime
 
         var snap = (await WaitFor(manager, s => s.Single().Status == DownloadStatus.Error)).Single();
         Assert.Equal(2, _calls.Count);
-        Assert.StartsWith("YouTube просит подтвердить", snap.StatusText);
+        Assert.Equal(YtDlp.SignInHint, snap.StatusText);   // no account to try: say how to add one
+    }
+
+    [Fact]
+    public async Task BotCheck_WithCookies_RetriesWithAccount_OnItsOwnCopyOfCookies()
+    {
+        var cookies = WriteCookies();
+        string? seen = null;
+        _script = async (args, stdout, stderr, ct) =>
+        {
+            var i = args.ToList().IndexOf("--cookies");
+            if (i < 0)
+            {
+                await Task.Yield();
+                stderr($"ERROR: [youtube] {VideoId}: Sign in to confirm you’re not a bot");
+                return 1;
+            }
+            seen = args[i + 1];
+            Assert.NotEqual(cookies, seen);                                   // a copy, never the shared file
+            Assert.StartsWith(Arg(args, "temp:"), seen);
+            Assert.Equal(await File.ReadAllTextAsync(cookies, ct), await File.ReadAllTextAsync(seen, ct));
+            Assert.DoesNotContain(args, a => a.Contains("player_client=", StringComparison.Ordinal));
+            return await SucceedAsync(args, stdout, stderr, ct);
+        };
+        var manager = await NewManager(cookies: cookies);
+        manager.Add(new DownloadRequest(new Uri($"https://youtu.be/{VideoId}")));
+
+        await WaitFor(manager, s => s.Single().Status == DownloadStatus.Completed);
+        Assert.Equal(2, _calls.Count);
+        Assert.NotNull(seen);
+        Assert.False(File.Exists(seen));
+        Assert.True(File.Exists(cookies));
+    }
+
+    [Fact]
+    public async Task BotCheck_ThatAccountCannotPass_FallsBackToEmbeddedPlayer()
+    {
+        _script = async (args, stdout, stderr, ct) =>
+        {
+            if (args.Any(a => a.Contains("player_client=", StringComparison.Ordinal)))
+                return await SucceedAsync(args, stdout, stderr, ct);
+            await Task.Yield();
+            stderr($"ERROR: [youtube] {VideoId}: Sign in to confirm you’re not a bot");
+            return 1;
+        };
+        var manager = await NewManager(cookies: WriteCookies());
+        manager.Add(new DownloadRequest(new Uri($"https://youtu.be/{VideoId}")));
+
+        await WaitFor(manager, s => s.Single().Status == DownloadStatus.Completed);
+        Assert.Equal(3, _calls.Count);
+        Assert.Contains("--cookies", _calls[1]);
+        Assert.DoesNotContain("--cookies", _calls[2]);
+    }
+
+    [Fact]
+    public async Task AgeCheck_WithoutCookies_AsksToSignIn_WithoutUselessRetries()
+    {
+        _script = async (_, _, stderr, _) =>
+        {
+            await Task.Yield();
+            stderr($"ERROR: [youtube] {VideoId}: Sign in to confirm your age. This video may be inappropriate for some users.");
+            return 1;
+        };
+        var manager = await NewManager(cookies: Path.Combine(_root, "not-there.txt"));
+        manager.Add(new DownloadRequest(new Uri($"https://youtu.be/{VideoId}")));
+
+        var snap = (await WaitFor(manager, s => s.Single().Status == DownloadStatus.Error)).Single();
+        Assert.Single(_calls);
+        Assert.Equal(YtDlp.NoCookiesHint, snap.StatusText);   // sign-in is on, the extension has not sent cookies yet
+    }
+
+    // Strings, not VideoJob.Access: a public test method cannot take an internal type.
+    [Theory]
+    [InlineData("Anonymous", true, "Sign in to confirm you’re not a bot", "Account")]
+    [InlineData("Anonymous", false, "Sign in to confirm you’re not a bot", "Embedded")]
+    [InlineData("Account", true, "Sign in to confirm you’re not a bot", "Embedded")]
+    [InlineData("Anonymous", true, "Sign in to confirm your age", "Account")]
+    [InlineData("Anonymous", false, "Sign in to confirm your age", null)]
+    [InlineData("Account", true, "Sign in to confirm your age", null)]
+    [InlineData("Embedded", true, "Sign in to confirm you’re not a bot", null)]
+    [InlineData("Anonymous", true, "Private video", null)]
+    public void NextAccess_TriesWhatCanHelp(string current, bool cookies, string error, string? expected) =>
+        Assert.Equal(expected, VideoJob.NextAccess(Enum.Parse<VideoJob.Access>(current), cookies, "ERROR: [youtube] x: " + error)?.ToString());
+
+    private string WriteCookies()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, "youtube-cookies.txt");
+        File.WriteAllText(path, "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tsecret\n");
+        return path;
     }
 
     [Fact]
@@ -364,8 +461,9 @@ public sealed class VideoManagerTests : IAsyncLifetime
 
     // ---- helpers ------------------------------------------------------------------------------------------
 
-    private EngineOptions Options(VideoQuality quality = VideoQuality.Best) => new()
+    private EngineOptions Options(VideoQuality quality = VideoQuality.Best, string? cookies = null) => new()
     {
+        YouTubeCookiesFile = cookies,
         DownloadFolder = DownloadFolder,
         StateFolder = StateFolder,
         VideoQuality = quality,
@@ -378,9 +476,9 @@ public sealed class VideoManagerTests : IAsyncLifetime
         },
     };
 
-    private async Task<DownloadManager> NewManager(VideoQuality quality = VideoQuality.Best)
+    private async Task<DownloadManager> NewManager(VideoQuality quality = VideoQuality.Best, string? cookies = null)
     {
-        var manager = new DownloadManager(Options(quality), NullLog.Instance);
+        var manager = new DownloadManager(Options(quality, cookies), NullLog.Instance);
         _managers.Add(manager);
         await manager.InitializeAsync();
         return manager;

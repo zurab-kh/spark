@@ -33,6 +33,7 @@ async function checkConnection() {
     } else {
       setStatus('ok', 'Связь со Spark есть');
     }
+    if (reply && reply.youtubeLogin === true) chrome.runtime.sendMessage({ type: 'youtube-login-on' }).catch(() => {});
   } catch {
     setStatus('bad', 'Spark не найден', 'Запустите Spark.exe один раз — он зарегистрирует себя для браузера, затем перезапустите браузер.');
   }

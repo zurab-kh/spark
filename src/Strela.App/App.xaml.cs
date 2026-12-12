@@ -115,14 +115,21 @@ public partial class App : Application
         _window.Show();
     }
 
-    /// <summary>Манифест native host и ключи реестра для Chrome и Edge; в фоне, чтобы не тормозить запуск.</summary>
+    /// <summary>
+    /// Манифест native host, ключи реестра для Chrome и Edge и копия расширения в постоянной папке; в фоне, чтобы не
+    /// тормозить запуск.
+    /// </summary>
     private void RegisterBrowserHost()
     {
         var exe = Environment.ProcessPath;
         var log = _log!;
         if (string.IsNullOrEmpty(exe) || !string.Equals(Path.GetFileName(exe), "Spark.exe", StringComparison.OrdinalIgnoreCase)) return;
         var fallback = KnownFolders.AppData();
-        _ = Task.Run(() => NativeHostRegistration.Register(exe, new CurrentUserRegistryWriter(), log, fallback));
+        _ = Task.Run(() =>
+        {
+            NativeHostRegistration.Register(exe, new CurrentUserRegistryWriter(), log, fallback);
+            NativeHostRegistration.CopyExtension(exe, NativeHostRegistration.ExtensionFolder, log);
+        });
     }
 
     /// <summary>magnet: и .torrent → Spark (или снять регистрацию); в фоне. Только для настоящего Spark.exe.</summary>
@@ -250,6 +257,7 @@ public partial class App : Application
         var torrentsChanged = s.HandleTorrents != _settings.HandleTorrents;
         _settings = s;
         if (torrentsChanged) ApplyTorrentAssociation(s.HandleTorrents);
+        if (!s.UseYouTubeAccount) YouTubeCookies.Delete(YouTubeCookies.PathIn(_stateFolder));   // «забыть вход»
         try { _settingsStore!.Save(s); }
         catch (Exception ex) { _log!.Error("Не удалось сохранить настройки", ex); }
         _manager!.ApplyOptions(s.ToEngineOptions(_stateFolder));

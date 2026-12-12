@@ -41,6 +41,10 @@ public partial class SettingsWindow : Window
         // Index = VideoQuality value.
         VideoCombo.ItemsSource = VideoQualityNames;
         VideoCombo.SelectedIndex = (int)current.VideoQuality;
+        YouTubeAccountCheck.IsChecked = current.UseYouTubeAccount;
+        YouTubeAccountStatus.Text = YouTubeCookies.SavedAt(YouTubeCookies.DefaultPath()) is { } t
+            ? $"Вход есть: куки получены из браузера {t:dd.MM HH:mm}"
+            : "Входа пока нет: расширение ещё не передало куки";
     }
 
     private static readonly string[] VideoQualityNames = ["Лучшее качество", "До 1080p", "До 720p", "Только звук (MP3)"];
@@ -78,6 +82,7 @@ public partial class SettingsWindow : Window
             InterceptBrowserDownloads = BrowserCheck.IsChecked == true,
             HandleTorrents = TorrentsCheck.IsChecked == true,
             VideoQuality = VideoCombo.SelectedIndex >= 0 ? (VideoQuality)VideoCombo.SelectedIndex : _current.VideoQuality,
+            UseYouTubeAccount = YouTubeAccountCheck.IsChecked == true,
         };
         _onSave(settings.Clamped());
         Close();

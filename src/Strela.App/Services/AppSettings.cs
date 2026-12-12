@@ -18,6 +18,11 @@ public sealed record AppSettings
     public bool HandleTorrents { get; init; } = true;
     /// <summary>Качество видео YouTube для новых загрузок.</summary>
     public VideoQuality VideoQuality { get; init; } = VideoQuality.Best;
+    /// <summary>
+    /// «YouTube через мой аккаунт»: расширение браузера передаёт куки YouTube, и когда YouTube без входа видео не
+    /// отдаёт («не робот», возраст), yt-dlp качает от имени аккаунта. Выключено — файл кук удаляется.
+    /// </summary>
+    public bool UseYouTubeAccount { get; init; }
     /// <summary>Версия формата файла; 0 — файл старой версии (до автоподбора соединений). Пишется при сохранении.</summary>
     public int SettingsVersion { get; init; }
 
@@ -41,6 +46,7 @@ public sealed record AppSettings
             ConnectionsPerFile = s.ConnectionsPerFile,
             MaxActiveDownloads = s.MaxActiveDownloads,
             VideoQuality = s.VideoQuality,
+            YouTubeCookiesFile = s.UseYouTubeAccount ? YouTubeCookies.PathIn(stateFolder) : null,
         };
     }
 }

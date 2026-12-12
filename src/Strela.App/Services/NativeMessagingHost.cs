@@ -22,7 +22,12 @@ public sealed class NativeMessagingHost
     /// <summary>Загрузка, начавшаяся раньше этого, — не новая (история браузера), её не берём.</summary>
     public static readonly TimeSpan MaxDownloadAge = TimeSpan.FromSeconds(60);
 
+    /// <summary>Ответ на куки YouTube, когда «YouTube через мой аккаунт» выключен: расширение перестаёт их слать.</summary>
+    public const string YouTubeLoginOff = "youtube login off";
+
     private readonly Func<bool> _isEnabled;
+    private readonly Func<bool> _youTubeAccount;
+    private readonly string? _youTubeCookiesPath;
     private readonly Func<DateTimeOffset> _now;
     private readonly IStrelaLog _log;
     private readonly string _pipeName;
@@ -33,9 +38,11 @@ public sealed class NativeMessagingHost
 
     public NativeMessagingHost(Func<bool> isEnabled, IStrelaLog? log = null, string? pipeName = null,
         Func<bool>? launchSpark = null, TimeSpan? startWait = null, TimeSpan? attemptTimeout = null,
-        Func<DateTimeOffset>? now = null)
+        Func<DateTimeOffset>? now = null, Func<bool>? youTubeAccount = null, string? youTubeCookiesPath = null)
     {
         _isEnabled = isEnabled;
+        _youTubeAccount = youTubeAccount ?? (() => false);
+        _youTubeCookiesPath = youTubeCookiesPath;
         _now = now ?? (() => DateTimeOffset.UtcNow);
         _log = log ?? NullLog.Instance;
         _pipeName = pipeName ?? IpcProtocol.PipeName;
@@ -88,8 +95,11 @@ public sealed class NativeMessagingHost
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return Fail("bad message");
 
-            if (root.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "ping")
-                return JsonSerializer.Serialize(new { ok = true, enabled = SafeIsEnabled(), v = ProtocolVersion });
+            var type = Str(root, "type");
+            if (type == "ping")
+                return JsonSerializer.Serialize(new { ok = true, enabled = SafeIsEnabled(), v = ProtocolVersion, youtubeLogin = SafeYouTubeAccount() });
+            if (type == "youtube-cookies")
+                return HandleYouTubeCookies(root);
 
             // The switch is about intercepting browser downloads; a button the user pressed («explicit») always goes through.
             if (!IsExplicit(root) && !SafeIsEnabled()) return Fail("disabled");
@@ -135,6 +145,39 @@ public sealed class NativeMessagingHost
 
     private static bool IsExplicit(JsonElement root) =>
         root.TryGetProperty("explicit", out var e) && e.ValueKind == JsonValueKind.True;
+
+    /// <summary>
+    /// Куки YouTube от расширения → файл для yt-dlp. Вход выключен — файл удаляется и расширение получает
+    /// <see cref="YouTubeLoginOff"/>; пользователь вышел из аккаунта — файл тоже удаляется.
+    /// </summary>
+    private string HandleYouTubeCookies(JsonElement root)
+    {
+        if (_youTubeCookiesPath is not { } path) return Fail("youtube login unsupported");
+        if (!SafeYouTubeAccount())
+        {
+            YouTubeCookies.Delete(path);
+            return Fail(YouTubeLoginOff);
+        }
+        if (!root.TryGetProperty("cookies", out var array) || array.ValueKind != JsonValueKind.Array) return Fail("bad cookies");
+
+        var cookies = YouTubeCookies.Parse(array);
+        if (!YouTubeCookies.IsSignedIn(cookies))
+        {
+            YouTubeCookies.Delete(path);
+            _log.Info("Native host: not signed in to YouTube, cookies forgotten");
+            return JsonSerializer.Serialize(new { ok = true, signedIn = false });
+        }
+        YouTubeCookies.Write(path, cookies);
+        _log.Info($"Native host: YouTube cookies saved ({cookies.Count})");
+        return JsonSerializer.Serialize(new { ok = true, signedIn = true });
+    }
+
+    /// <summary>Не удалось прочитать настройки — считаем вход выключенным: куки аккаунта без согласия не храним.</summary>
+    private bool SafeYouTubeAccount()
+    {
+        try { return _youTubeAccount(); }
+        catch { return false; }
+    }
 
     private bool SafeIsEnabled()
     {
@@ -215,7 +258,8 @@ public sealed class NativeMessagingHost
     {
         using var log = new FileLog(Path.Combine(KnownFolders.AppData(), "logs"));
         var store = new SettingsStore(Path.Combine(KnownFolders.AppData(), "settings.json"));
-        var host = new NativeMessagingHost(() => store.Load().InterceptBrowserDownloads, log);
+        var host = new NativeMessagingHost(() => store.Load().InterceptBrowserDownloads, log,
+            youTubeAccount: () => store.Load().UseYouTubeAccount, youTubeCookiesPath: YouTubeCookies.DefaultPath());
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
         host.RunAsync(input, output).GetAwaiter().GetResult();

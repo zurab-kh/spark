@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using Microsoft.Win32;
 using Strela.App.Services;
+using Strela.Engine;
 using Strela.Engine.Video;
 
 namespace Strela.App.Views;
@@ -37,6 +40,10 @@ public partial class SettingsWindow : Window
         // Index = VideoQuality value.
         VideoCombo.ItemsSource = VideoQualityNames;
         VideoCombo.SelectedIndex = (int)current.VideoQuality;
+        YouTubeAccountCheck.IsChecked = current.UseYouTubeAccount;
+        YouTubeAccountStatus.Text = YouTubeCookies.SavedAt(YouTubeCookies.DefaultPath()) is { } t
+            ? $"Вход есть: куки получены из браузера {t:dd.MM HH:mm}"
+            : "Входа пока нет: расширение ещё не передало куки";
     }
 
     private static readonly string[] VideoQualityNames = ["Лучшее качество", "До 1080p", "До 720p", "Только звук (MP3)"];
@@ -62,6 +69,7 @@ public partial class SettingsWindow : Window
             InterceptBrowserDownloads = BrowserCheck.IsChecked == true,
             HandleTorrents = TorrentsCheck.IsChecked == true,
             VideoQuality = VideoCombo.SelectedIndex >= 0 ? (VideoQuality)VideoCombo.SelectedIndex : _current.VideoQuality,
+            UseYouTubeAccount = YouTubeAccountCheck.IsChecked == true,
         };
         _onSave(settings.Clamped());
         Close();
@@ -86,6 +94,37 @@ public partial class SettingsWindow : Window
         var result = await _updater.CheckAsync();
         ShowUpdateState();
         UpdateText.Text = result;
+    }
+
+    /// <summary>
+    /// Расширение в постоянной папке, путь к ней в буфере обмена, сама папка в Проводнике и страница расширений
+    /// Chrome (или Edge, если Chrome нет): остаётся включить режим разработчика и «Загрузить распакованное».
+    /// </summary>
+    private void InstallExtension_Click(object sender, RoutedEventArgs e)
+    {
+        var folder = NativeHostRegistration.ExtensionFolder;
+        if (Environment.ProcessPath is { } exe) NativeHostRegistration.CopyExtension(exe, folder, NullLog.Instance);
+        if (!File.Exists(Path.Combine(folder, "manifest.json")))
+        {
+            MessageBox.Show(this, "Папка расширения не найдена. Переустановите Spark.", "Spark", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        try { Clipboard.SetText(folder); } catch { /* буфер занят — путь всё равно виден в Проводнике */ }
+        Shell.OpenFile(folder);
+        if (!TryStart("chrome", "chrome://extensions")) TryStart("msedge", "edge://extensions");
+    }
+
+    private static bool TryStart(string browser, string page)
+    {
+        try
+        {
+            using var _ = Process.Start(new ProcessStartInfo(browser, page) { UseShellExecute = true });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void Restart_Click(object sender, RoutedEventArgs e) => _restartForUpdate?.Invoke();

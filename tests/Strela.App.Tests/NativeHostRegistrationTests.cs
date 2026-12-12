@@ -129,4 +129,39 @@ public sealed class NativeHostRegistrationTests : IDisposable
         }
         throw new FileNotFoundException("browser-extension/manifest.json not found above the test output folder.");
     }
+
+    [Fact]
+    public void CopyExtension_CopiesTheFolderNextToExe_AndRefreshesChangedFiles()
+    {
+        var exe = Path.Combine(_root, "app", "Spark.exe");
+        var source = Path.Combine(_root, "app", "browser-extension");
+        Directory.CreateDirectory(Path.Combine(source, "icons"));
+        File.WriteAllText(Path.Combine(source, "manifest.json"), "{\"version\":\"1.4.0\"}");
+        File.WriteAllText(Path.Combine(source, "icons", "icon-16.png"), "png");
+        var target = Path.Combine(_root, "data", "browser-extension");
+
+        Assert.True(NativeHostRegistration.CopyExtension(exe, target, NullLog.Instance));
+        Assert.Equal("{\"version\":\"1.4.0\"}", File.ReadAllText(Path.Combine(target, "manifest.json")));
+        Assert.Equal("png", File.ReadAllText(Path.Combine(target, "icons", "icon-16.png")));
+
+        // An update ships a new manifest: the copy follows; an unchanged file is left alone.
+        var iconTime = File.GetLastWriteTimeUtc(Path.Combine(target, "icons", "icon-16.png"));
+        File.WriteAllText(Path.Combine(source, "manifest.json"), "{\"version\":\"1.5.0\"}");
+        Thread.Sleep(20);
+        Assert.True(NativeHostRegistration.CopyExtension(exe, target, NullLog.Instance));
+        Assert.Equal("{\"version\":\"1.5.0\"}", File.ReadAllText(Path.Combine(target, "manifest.json")));
+        Assert.Equal(iconTime, File.GetLastWriteTimeUtc(Path.Combine(target, "icons", "icon-16.png")));
+    }
+
+    [Fact]
+    public void CopyExtension_NoFolderNextToExe_ReturnsFalse()
+    {
+        Assert.False(NativeHostRegistration.CopyExtension(Path.Combine(_root, "dev", "Spark.exe"), Path.Combine(_root, "t"), NullLog.Instance));
+    }
+
+    [Fact]
+    public void ExtensionFolder_IsInAppData_NotNextToTheExe()
+    {
+        Assert.Equal(Path.Combine(KnownFolders.AppData(), "browser-extension"), NativeHostRegistration.ExtensionFolder);
+    }
 }

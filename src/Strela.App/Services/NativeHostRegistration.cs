@@ -34,6 +34,13 @@ public static class NativeHostRegistration
         @"Software\Microsoft\Edge\NativeMessagingHosts\" + HostName,
     };
 
+    /// <summary>
+    /// Постоянная папка расширения для chrome://extensions → «Загрузить распакованное»: %LocalAppData%\Spark\browser-extension.
+    /// Не папка рядом со Spark.exe: её обновление Spark подменяет целиком, а Chrome удаляет распакованное расширение,
+    /// если однажды не найдёт его папку.
+    /// </summary>
+    public static string ExtensionFolder => Path.Combine(KnownFolders.AppData(), "browser-extension");
+
     public static string BuildManifest(string exePath) =>
         JsonSerializer.Serialize(new
         {
@@ -60,12 +67,39 @@ public static class NativeHostRegistration
                 try { registry.SetDefaultValue(key, manifestPath); }
                 catch (Exception ex) { log.Warn($"Native host registry key {key} not written: {ex.Message}"); }
             }
+            log.Info($"Native host registered: {manifestPath}");
             return manifestPath;
         }
         catch (Exception ex)
         {
             log.Error("Не удалось зарегистрировать native host", ex);
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Копирует browser-extension из папки Spark.exe в <paramref name="targetFolder"/>; файлы, которые не изменились,
+    /// не трогает. Возвращает false, если копировать нечего или не вышло (подробности в журнале).
+    /// </summary>
+    public static bool CopyExtension(string exePath, string targetFolder, IStrelaLog log)
+    {
+        var source = Path.Combine(Path.GetDirectoryName(exePath) ?? "", "browser-extension");
+        if (!Directory.Exists(source)) return false;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+            {
+                var target = Path.Combine(targetFolder, Path.GetRelativePath(source, file));
+                if (File.Exists(target) && File.ReadAllBytes(target).AsSpan().SequenceEqual(File.ReadAllBytes(file))) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(file, target, overwrite: true);
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.Warn($"Browser extension not copied to {targetFolder}: {ex.Message}");
+            return false;
         }
     }
 

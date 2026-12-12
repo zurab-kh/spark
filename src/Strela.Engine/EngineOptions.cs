@@ -41,6 +41,11 @@ public sealed record EngineOptions
     public VideoQuality VideoQuality { get; init; } = VideoQuality.Best;
     /// <summary>yt-dlp, ffmpeg and deno, downloaded on the first YouTube link. null = "tools" in the state folder.</summary>
     public string? ToolsFolder { get; init; }
+    /// <summary>
+    /// YouTube cookies in the Netscape format (the browser extension keeps them fresh). When YouTube refuses to give a
+    /// video without a sign-in, yt-dlp retries with them. null = never use the user's account.
+    /// </summary>
+    public string? YouTubeCookiesFile { get; init; }
 
     /// <summary>Tests: use these tools, download nothing.</summary>
     internal VideoToolPaths? VideoToolsOverride { get; init; }

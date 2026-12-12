@@ -29,8 +29,13 @@ test('missing or bad start time is not intercepted', () => {
   assert.equal(shouldIntercept(fresh({ startTime: 'garbage' }), now), false);
 });
 
-test('small, non-http and unknown-state items are skipped', () => {
-  assert.equal(shouldIntercept(fresh({ totalBytes: 200 * 1024 }), now), false);
+test('every new download is intercepted, however small', () => {
+  assert.equal(shouldIntercept(fresh({ totalBytes: 200 * 1024 }), now), true);
+  assert.equal(shouldIntercept(fresh({ url: 'https://example.com/readme.txt', totalBytes: 12 }), now), true);
+  assert.equal(shouldIntercept(fresh({ totalBytes: 0, fileSize: 900 }), now), true);
+});
+
+test('non-http and unknown-state items are skipped', () => {
   assert.equal(shouldIntercept(fresh({ url: 'blob:https://example.com/x' }), now), false);
   assert.equal(shouldIntercept(fresh({ url: 'data:text/plain,hi' }), now), false);
   assert.equal(shouldIntercept(fresh({ state: undefined }), now), false);
@@ -46,14 +51,12 @@ test('baseName handles Windows and URL-style paths', () => {
   assert.equal(baseName(''), null);
 });
 
-test('.torrent downloads are intercepted regardless of size', () => {
+test('.torrent downloads are intercepted', () => {
   const small = { totalBytes: 30 * 1024 };
   assert.equal(shouldIntercept(fresh({ ...small, url: 'https://tracker.example/files/linux.torrent' }), now), true);
   assert.equal(shouldIntercept(fresh({ ...small, url: 'https://t.example/dl.php?id=7', mime: 'application/x-bittorrent' }), now), true);
   assert.equal(shouldIntercept(fresh({ ...small, url: 'https://t.example/dl.php?id=7', filename: 'C:\\Users\\u\\Downloads\\Movie.torrent' }), now), true);
   assert.equal(shouldIntercept(fresh({ ...small, url: 'https://t.example/dl.php?id=7', finalUrl: 'https://cdn.example/x/Movie.TORRENT' }), now), true);
-  // Still a small ordinary file → browser.
-  assert.equal(shouldIntercept(fresh({ ...small, url: 'https://t.example/readme.txt' }), now), false);
 });
 
 test('.torrent rule keeps the freshness and protocol checks', () => {
@@ -94,4 +97,37 @@ test('other pages are not videos', () => {
   assert.equal(youtubeVideoId('https://notyoutube.com/watch?v=dQw4w9WgXcQ'), null);
   assert.equal(youtubeVideoId('chrome://extensions'), null);
   assert.equal(youtubeVideoId(undefined), null);
+});
+
+import { youtubeCookiesPayload, cookiesSignature, shouldSendCookies, isYouTubeCookieChange,
+         COOKIE_SYNC_MIN_MS, COOKIE_RESEND_MS } from '../../browser-extension/filter.js';
+
+test('only youtube.com cookies go to Spark, in a stable order', () => {
+  const payload = youtubeCookiesPayload([
+    { domain: '.youtube.com', name: 'SAPISID', value: 'b', path: '/', secure: true, expirationDate: 1900000000.7 },
+    { domain: '.google.com', name: 'SID', value: 'x', path: '/' },
+    { domain: 'www.youtube.com', hostOnly: true, name: 'YSC', value: 'a', path: '/', session: true },
+    { domain: '.notyoutube.com', name: 'A', value: 'z', path: '/' },
+  ]);
+  assert.deepEqual(payload.map((c) => c.name), ['SAPISID', 'YSC']);
+  assert.equal(payload[0].expirationDate, 1900000000);
+  assert.equal(payload[1].expirationDate, 0);
+  assert.equal(payload[1].hostOnly, true);
+});
+
+test('cookies are sent when they change, at most once a minute, and not while the setting is off', () => {
+  const now = 10 * COOKIE_RESEND_MS;
+  const sig = cookiesSignature(youtubeCookiesPayload([{ domain: '.youtube.com', name: 'SID', value: '1', path: '/' }]));
+  assert.equal(shouldSendCookies({}, sig, now), true);
+  assert.equal(shouldSendCookies({ lastSentAt: now - 1000, lastSignature: 'old' }, sig, now), false);
+  assert.equal(shouldSendCookies({ lastSentAt: now - COOKIE_SYNC_MIN_MS, lastSignature: 'old' }, sig, now), true);
+  assert.equal(shouldSendCookies({ lastSentAt: now - COOKIE_SYNC_MIN_MS, lastSignature: sig }, sig, now), false);
+  assert.equal(shouldSendCookies({ lastSentAt: now - COOKIE_RESEND_MS, lastSignature: sig }, sig, now), true);
+  assert.equal(shouldSendCookies({ offUntil: now + 1 }, sig, now), false);
+});
+
+test('cookie changes on other sites do not wake the sync', () => {
+  assert.equal(isYouTubeCookieChange({ cookie: { domain: '.youtube.com' } }), true);
+  assert.equal(isYouTubeCookieChange({ cookie: { domain: 'accounts.google.com' } }), false);
+  assert.equal(isYouTubeCookieChange(undefined), false);
 });

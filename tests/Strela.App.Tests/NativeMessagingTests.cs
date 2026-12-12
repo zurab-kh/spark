@@ -92,7 +92,7 @@ public class NativeMessagingTests
         await Host(pipe).RunAsync(input, output);
 
         output.Position = 0;
-        Assert.Equal("""{"ok":true,"enabled":true,"v":2}""", await NativeMessagingFrames.ReadAsync(output));
+        Assert.Equal("""{"ok":true,"enabled":true,"v":2,"youtubeLogin":false}""", await NativeMessagingFrames.ReadAsync(output));
         Assert.Equal("""{"ok":true}""", await NativeMessagingFrames.ReadAsync(output));
         Assert.Null(await NativeMessagingFrames.ReadAsync(output));
         Assert.Equal("http://h/x.zip", Assert.Single(await received.WaitAsync(TimeSpan.FromSeconds(3))).Url);
@@ -115,7 +115,7 @@ public class NativeMessagingTests
     [Fact]
     public async Task Host_Ping_ReportsEnabledState()
     {
-        Assert.Equal("""{"ok":true,"enabled":false,"v":2}""", await Host(NewPipe(), enabled: false).HandleAsync("""{"type":"ping"}"""));
+        Assert.Equal("""{"ok":true,"enabled":false,"v":2,"youtubeLogin":false}""", await Host(NewPipe(), enabled: false).HandleAsync("""{"type":"ping"}"""));
     }
 
     [Theory]

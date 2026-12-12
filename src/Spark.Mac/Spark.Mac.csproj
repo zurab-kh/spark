@@ -44,6 +44,7 @@
     <Compile Include="..\Strela.App\Services\NativeMessagingHost.cs" Link="Shared\NativeMessagingHost.cs" />
     <Compile Include="..\Strela.App\Services\PipeSingleInstanceChannel.cs" Link="Shared\PipeSingleInstanceChannel.cs" />
     <Compile Include="..\Strela.App\Services\SettingsStore.cs" Link="Shared\SettingsStore.cs" />
+    <Compile Include="..\Strela.App\Services\YouTubeCookies.cs" Link="Shared\YouTubeCookies.cs" />
   </ItemGroup>
 
   <ItemGroup>

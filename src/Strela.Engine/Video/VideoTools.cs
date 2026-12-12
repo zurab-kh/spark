@@ -37,6 +37,13 @@ internal sealed partial class VideoTools
     /// <summary>Недавно YouTube требовал вход («not a bot»): качать сразу через <see cref="YtDlp.SignInFallbackClients"/>.</summary>
     public bool UseSignInFallback => DateTime.UtcNow.Ticks < Interlocked.Read(ref _signInFallbackUntil);
 
+    private int _running;
+
+    /// <summary>yt-dlp начинает качать: сколько видео качается теперь (вместе с этим) — на них делятся потоки.</summary>
+    public int BeginRun() => Interlocked.Increment(ref _running);
+
+    public void EndRun() => Interlocked.Decrement(ref _running);
+
     public void RememberSignInRequired() => Interlocked.Exchange(ref _signInFallbackUntil, (DateTime.UtcNow + SignInFallbackFor).Ticks);
 
     public VideoTools(string folder, HttpClient http, IStrelaLog log, ToolRunner run)

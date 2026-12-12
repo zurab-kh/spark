@@ -353,6 +353,7 @@ public partial class App : Application
     {
         var torrentsChanged = s.HandleTorrents != _settings.HandleTorrents;
         _settings = s;
+        if (!s.UseYouTubeAccount) YouTubeCookies.Delete(YouTubeCookies.PathIn(_stateFolder));   // «забыть вход»
         try { _settingsStore!.Save(s); }
         catch (Exception ex) { _log!.Error("Не удалось сохранить настройки", ex); }
         _manager!.ApplyOptions(s.ToEngineOptions(_stateFolder));

@@ -13,10 +13,18 @@ internal static class YtDlp
     internal const string FileTag = "[spark-file]";
 
     /// <summary>
-    /// Сколько кусков потока качать одновременно. Один запрос к googlevideo YouTube отдаёт медленно (3–11 МБ/с),
-    /// 16 параллельных — в 3–8 раз быстрее (замер: HLS 1080p 3.5 → 29 МБ/с, https 360p 11 → 37 МБ/с).
+    /// Сколько кусков потока качать одновременно — на все видео сразу. Один запрос к googlevideo отдаёт 1.5–11 МБ/с;
+    /// замер на гигабите: 16 → 32 МБ/с, 24 → 50 МБ/с, 32 → 59 МБ/с, но YouTube уже отказывает (HTTP 401) на части
+    /// запросов, а с 48 — на большинстве. 24 — быстро и почти без отказов.
     /// </summary>
-    internal const int ConcurrentFragments = 16;
+    internal const int MaxConcurrentFragments = 24;
+
+    /// <summary>Меньше не делим: одно видео из нескольких всё равно должно качаться быстро.</summary>
+    internal const int MinConcurrentFragments = 8;
+
+    /// <summary>Потоки на одно видео, когда yt-dlp качает <paramref name="running"/> видео одновременно.</summary>
+    internal static int FragmentsFor(int running) =>
+        Math.Clamp(MaxConcurrentFragments / Math.Max(1, running), MinConcurrentFragments, MaxConcurrentFragments);
 
     /// <summary>
     /// Клиенты на случай, когда YouTube для этого IP требует вход («confirm you're not a bot»): обычные клиенты
@@ -24,23 +32,33 @@ internal static class YtDlp
     /// </summary>
     internal const string SignInFallbackClients = "default,web_embedded,mweb";
 
+    /// <summary>
+    /// Отдельные видео и звук по https/DASH, а не HLS: куски HLS YouTube режет (HTTP 401 при многих потоках) —
+    /// замер, 720p в 24 потока: DASH 62 МБ/с без отказов, HLS 20 МБ/с. HLS — только если другого нет. Запасные
+    /// клиенты (<see cref="SignInFallbackClients"/>) отдают почти один HLS, там фильтр выбрал бы 360p — им без него.
+    /// </summary>
+    internal const string DashFirst = "bv*[protocol!*=m3u8]+ba[protocol!*=m3u8]/bv*+ba/b";
+
     /// <summary>Сортировка форматов: выше разрешение, при равном — H.264 и AAC (играют везде, в том числе в QuickTime).</summary>
     private static string Sort(int? maxHeight) => $"res{(maxHeight is { } h ? ":" + h : "")},fps,vcodec:h264,acodec:m4a";
 
     /// <summary>
     /// «formats=dashy» превращает обычные https-потоки YouTube в DASH из кусков по диапазонам байт — тогда и их
-    /// качают <see cref="ConcurrentFragments"/> соединений, а не одно.
+    /// качают <see cref="MaxConcurrentFragments"/> соединений, а не одно.
     /// </summary>
     internal static string ExtractorArgs(bool signInFallback) =>
         "youtube:" + (signInFallback ? $"player_client={SignInFallbackClients};" : "") + "formats=dashy";
 
     public static List<string> Arguments(Uri url, VideoQuality quality, string folder, string tempFolder, VideoToolPaths tools,
-                                         bool signInFallback = false)
+                                         bool signInFallback = false, string? cookiesFile = null, int fragments = MaxConcurrentFragments)
     {
         var args = new List<string>
         {
             "--ignore-config", "--no-playlist", "--newline", "--progress", "--color", "never", "--no-mtime", "--continue",
-            "--concurrent-fragments", ConcurrentFragments.ToString(CultureInfo.InvariantCulture),
+            "--concurrent-fragments", fragments.ToString(CultureInfo.InvariantCulture),
+            // При многих потоках YouTube иногда отвечает 401 на кусок: повторить с паузой. А если кусок так и не
+            // пришёл — ошибка, а не видео с дырой (по умолчанию yt-dlp такой кусок молча пропускает).
+            "--fragment-retries", "20", "--retry-sleep", "fragment:exp=1:10", "--abort-on-unavailable-fragments",
             "--extractor-args", ExtractorArgs(signInFallback),
             // Иначе на Windows вывод (название, путь к файлу) идёт в кодировке ANSI, и кириллица превращается в «�».
             "--encoding", "utf-8",
@@ -56,6 +74,8 @@ internal static class YtDlp
             args.AddRange(["--ffmpeg-location", ffmpeg]);
         if (tools.Deno is { } deno)
             args.AddRange(["--js-runtimes", "deno:" + deno]);
+        if (cookiesFile is not null)
+            args.AddRange(["--cookies", cookiesFile]);
 
         switch (quality)
         {
@@ -64,7 +84,7 @@ internal static class YtDlp
                 break;
             default:
                 int? height = quality switch { VideoQuality.P1080 => 1080, VideoQuality.P720 => 720, _ => null };
-                args.AddRange(["-f", "bv*+ba/b", "-S", Sort(height), "--merge-output-format", "mp4"]);
+                args.AddRange(["-f", signInFallback ? "bv*+ba/b" : DashFirst, "-S", Sort(height), "--merge-output-format", "mp4"]);
                 break;
         }
 
@@ -117,6 +137,18 @@ internal static class YtDlp
 
     /// <summary>YouTube не отдал видео без входа («Sign in to confirm you're not a bot»): стоит попробовать запасные клиенты.</summary>
     public static bool IsBotCheck(string? error) => error is not null && error.Contains("not a bot", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Видео только для вошедших (возраст): поможет вход в аккаунт, запасные клиенты — нет.</summary>
+    public static bool IsAgeCheck(string? error) =>
+        error is not null && (error.Contains("confirm your age", StringComparison.OrdinalIgnoreCase)
+                              || error.Contains("age-restricted", StringComparison.OrdinalIgnoreCase)
+                              || error.Contains("inappropriate for some users", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Подсказка к ошибке «нужен вход», когда своих кук YouTube у Spark нет.</summary>
+    internal const string SignInHint = "YouTube требует вход: включите «YouTube через мой аккаунт» в настройках Spark";
+
+    /// <summary>Вход включён, но расширение ещё не передало куки.</summary>
+    internal const string NoCookiesHint = "YouTube требует вход: откройте YouTube в Chrome или Edge с расширением Spark и войдите в аккаунт";
 
     /// <summary>Последняя строка «ERROR: …» из stderr → понятная пользователю причина.</summary>
     public static string ErrorText(string? error)
