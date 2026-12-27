@@ -33,6 +33,11 @@ public sealed record EngineOptions
     public bool TorrentLocalPeerDiscovery { get; init; } = true;
     /// <summary>UPnP / NAT-PMP port mapping.</summary>
     public bool TorrentPortForwarding { get; init; } = true;
+    /// <summary>
+    /// «Торренты мимо VPN»: peers, DHT and trackers through the computer's own network card, not the VPN tunnel
+    /// (as qBittorrent does). For a VPN that drops BitTorrent; peers and trackers then see the real IP.
+    /// </summary>
+    public bool TorrentBypassVpn { get; init; }
     /// <summary>No tracker, DHT node or peer answered for this long: the status says the network blocks torrents.</summary>
     internal TimeSpan TorrentBlockedAfter { get; init; } = TimeSpan.FromSeconds(45);
     /// <summary>A magnet link that gets no metadata in this time ends in Error.</summary>
@@ -56,6 +61,8 @@ public sealed record EngineOptions
 
     /// <summary>Tests: listen on this address only (null = every interface, IPv4 and IPv6).</summary>
     internal IPAddress? TorrentListenAddress { get; init; }
+    /// <summary>Tests: the «network card» of <see cref="TorrentBypassVpn"/> (null = find the real one).</summary>
+    internal Torrents.DirectRoute? TorrentDirectRouteOverride { get; init; }
     /// <summary>Tests: peers added by hand to every torrent (no trackers or DHT in a local swarm).</summary>
     internal IReadOnlyList<IPEndPoint> TorrentExtraPeers { get; init; } = [];
     /// <summary>Tests: upload limit of the whole torrent engine, bytes/s (0 = none).</summary>

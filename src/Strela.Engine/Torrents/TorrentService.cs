@@ -19,6 +19,7 @@ internal sealed class TorrentService : IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private EngineOptions _options;
     private ClientEngine? _engine;
+    private bool _engineDirect;   // the running engine was built for «Торренты мимо VPN»
     private bool _disposed;
 
     public TorrentService(EngineOptions options, IStrelaLog log)
@@ -39,7 +40,17 @@ internal sealed class TorrentService : IAsyncDisposable
 
     public string TorrentCopyPath(Guid id) => Path.Combine(CacheFolder, $"{id:N}.torrent");
 
-    /// <summary>Settings for torrents started from now on (a running engine keeps its port).</summary>
+    /// <summary>«Торренты мимо VPN» is asked for (torrents started from now on).</summary>
+    public bool DirectRequested => _options.TorrentBypassVpn;
+
+    /// <summary>The network card the running engine sends through past the VPN; null = the usual route.</summary>
+    public DirectRoute? Direct { get; private set; }
+
+    /// <summary>
+    /// Settings for torrents started from now on (a running engine keeps its port). A change of
+    /// <see cref="EngineOptions.TorrentBypassVpn"/> rebuilds the engine at the next start once its torrents are gone
+    /// (the manager puts the running ones back to the queue).
+    /// </summary>
     public void ApplyOptions(EngineOptions options) => _options = options;
 
     public TorrentSettings TorrentSettings() => new TorrentSettingsBuilder
@@ -132,14 +143,24 @@ internal sealed class TorrentService : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_engine is not null)
-                return _engine;
+            {
+                if (_engineDirect == _options.TorrentBypassVpn || !await StopForRebuildAsync(_engine).ConfigureAwait(false))
+                    return _engine;
+            }
 
             Directory.CreateDirectory(CacheFolder);
             var options = _options;
-            var address = options.TorrentListenAddress ?? IPAddress.Any;
+            DirectRoute? route = null;
+            if (options.TorrentBypassVpn)
+            {
+                route = options.TorrentDirectRouteOverride ?? DirectRoute.Find();
+                if (route is null)
+                    _log.Warn("torrent engine: «мимо VPN» is on, but no network card with a gateway was found");
+            }
+            var address = route?.Address ?? options.TorrentListenAddress ?? IPAddress.Any;
             var port = PickPort(address, options.TorrentPort);
             var listen = new Dictionary<string, IPEndPoint> { ["ipv4"] = new IPEndPoint(address, port) };
-            if (options.TorrentListenAddress is null && Socket.OSSupportsIPv6)
+            if (route is null && options.TorrentListenAddress is null && Socket.OSSupportsIPv6)
                 listen["ipv6"] = new IPEndPoint(IPAddress.IPv6Any, port);
 
             var settings = new EngineSettingsBuilder
@@ -165,12 +186,17 @@ internal sealed class TorrentService : IAsyncDisposable
                 WebSeedDelay = TimeSpan.FromSeconds(5),   // torrents with HTTP seeds (archive.org…) start fast
             }.ToSettings();
 
-            var engine = new ClientEngine(settings);
+            var engine = route is null
+                ? new ClientEngine(settings)
+                : new ClientEngine(settings, DirectConnections.Factories(route));
             engine.CriticalException += (_, e) => _log.Error("torrent engine failure", e.Exception);
             _engine = engine;
+            _engineDirect = options.TorrentBypassVpn;
+            Direct = route;
             ListenPort = port;
             _log.Info($"torrent engine: port {port}, DHT {OnOff(options.TorrentDht)}, LPD {OnOff(options.TorrentLocalPeerDiscovery)}, " +
-                      $"port forwarding {OnOff(options.TorrentPortForwarding)}");
+                      $"port forwarding {OnOff(options.TorrentPortForwarding)}" +
+                      (route is null ? "" : $", past the VPN through {route}"));
             return engine;
         }
         finally
@@ -180,6 +206,36 @@ internal sealed class TorrentService : IAsyncDisposable
     }
 
     private static string OnOff(bool on) => on ? "on" : "off";
+
+    /// <summary>
+    /// «Мимо VPN» was switched: waits for the torrents of the old engine to stop (they are being put back to the
+    /// queue), then stops it. false = something still runs in it after the wait; it is kept until next time.
+    /// </summary>
+    private async Task<bool> StopForRebuildAsync(ClientEngine engine)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (engine.Torrents.Count > 0)
+        {
+            if (clock.Elapsed > RebuildWait)
+                return false;
+            await Task.Delay(100).ConfigureAwait(false);
+        }
+        try
+        {
+            await engine.StopAllAsync(StopTimeout).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"torrent engine: stop before rebuild failed: {ex.Message}");
+        }
+        engine.Dispose();
+        _engine = null;
+        Direct = null;
+        _log.Info("torrent engine: restarting for the new network setting");
+        return true;
+    }
+
+    private static readonly TimeSpan RebuildWait = TimeSpan.FromSeconds(15);
 
     /// <summary>The configured port when both TCP and UDP are free on it, otherwise a random free one.</summary>
     private int PickPort(IPAddress address, int preferred)

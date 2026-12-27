@@ -37,6 +37,7 @@ public partial class SettingsWindow : Window
         AutostartCheck.IsChecked = current.StartWithWindows;
         BrowserCheck.IsChecked = current.InterceptBrowserDownloads;
         TorrentsCheck.IsChecked = current.HandleTorrents;
+        TorrentBypassVpnCheck.IsChecked = current.TorrentBypassVpn;
         // Index = VideoQuality value.
         VideoCombo.ItemsSource = VideoQualityNames;
         VideoCombo.SelectedIndex = (int)current.VideoQuality;
@@ -68,6 +69,7 @@ public partial class SettingsWindow : Window
             StartWithWindows = AutostartCheck.IsChecked == true,
             InterceptBrowserDownloads = BrowserCheck.IsChecked == true,
             HandleTorrents = TorrentsCheck.IsChecked == true,
+            TorrentBypassVpn = TorrentBypassVpnCheck.IsChecked == true,
             VideoQuality = VideoCombo.SelectedIndex >= 0 ? (VideoQuality)VideoCombo.SelectedIndex : _current.VideoQuality,
             UseYouTubeAccount = YouTubeAccountCheck.IsChecked == true,
         };

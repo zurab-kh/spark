@@ -26,7 +26,11 @@ internal sealed class TorrentJob : IDownloadJob
     /// BitTorrent (многие VPN разрешают P2P только на отдельных серверах). Без подсказки это выглядело бы как
     /// бесконечный «Поиск пиров…».
     /// </summary>
-    internal const string BlockedText = "Трекеры и DHT не отвечают: сеть или VPN блокирует торренты";
+    internal const string BlockedText = "Сеть или VPN блокирует торренты: включите «Торренты мимо VPN» в настройках";
+    /// <summary>Blocked even past the VPN: the network itself (or a firewall) stops BitTorrent.</summary>
+    internal const string BlockedDirectText = "Трекеры и DHT не отвечают даже мимо VPN: сеть блокирует торренты";
+    /// <summary>«Торренты мимо VPN» is on, but no network card with a router was found: torrents go through the VPN.</summary>
+    internal const string NoDirectRouteText = "Торренты мимо VPN: не найдено обычное подключение к сети";
     internal const string DuplicateText = "Этот торрент уже есть в списке";
     private const string DiskFullText = "Нет места на диске";
     private const int MaxTorrentFileBytes = 20 << 20;
@@ -275,7 +279,7 @@ internal sealed class TorrentJob : IDownloadJob
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new JobFailedException(new JobOutcome(DownloadStatus.Error, LooksBlocked(manager) ? BlockedText : NoMetadataText));
+            throw new JobFailedException(new JobOutcome(DownloadStatus.Error, LooksBlocked(manager) ? Blocked() : NoMetadataText));
         }
         finally
         {
@@ -399,7 +403,10 @@ internal sealed class TorrentJob : IDownloadJob
         Interlocked.Exchange(ref _downloaded, shown);
     }
 
-    private string Searching(TorrentManager m) => LooksBlocked(m) ? BlockedText : SearchingText;
+    private string Searching(TorrentManager m) => LooksBlocked(m) ? Blocked() : SearchingText;
+
+    private string Blocked() =>
+        !_service.DirectRequested ? BlockedText : _service.Direct is null ? NoDirectRouteText : BlockedDirectText;
 
     private readonly Stopwatch _runClock = new();
 

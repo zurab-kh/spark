@@ -524,7 +524,21 @@ public sealed class DownloadManager : IDownloadManager
         _torrents.ApplyOptions(options);
         lock (_lock)
         {
+            var networkChanged = options.TorrentBypassVpn != _options.TorrentBypassVpn;
             _options = options;
+
+            // «Торренты мимо VPN» switched: running torrents restart, and the engine is rebuilt for the new route.
+            if (networkChanged)
+            {
+                foreach (var e in _list)
+                {
+                    if (e.Running && e.Status == DownloadStatus.Downloading && e.State.Kind == DownloadKind.Torrent)
+                    {
+                        e.Status = DownloadStatus.Queued;
+                        Stop(e);
+                    }
+                }
+            }
 
             // A lower limit takes effect now: the latest running downloads go back to the queue.
             var running = 0;

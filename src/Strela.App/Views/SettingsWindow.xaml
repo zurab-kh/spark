@@ -195,13 +195,22 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="&#xE71B;" Style="{StaticResource CardIcon}" />
-                <CheckBox Grid.Column="1" x:Name="TorrentsCheck" VerticalAlignment="Center">
-                    <StackPanel>
-                        <TextBlock Text="Открывать magnet и .torrent в Spark" />
-                        <TextBlock Text="Magnet-ссылки из браузера и двойной клик по .torrent-файлу запускают загрузку в Spark"
-                                   Style="{StaticResource Hint}" />
-                    </StackPanel>
-                </CheckBox>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <CheckBox x:Name="TorrentsCheck">
+                        <StackPanel>
+                            <TextBlock Text="Открывать magnet и .torrent в Spark" />
+                            <TextBlock Text="Magnet-ссылки из браузера и двойной клик по .torrent-файлу запускают загрузку в Spark"
+                                       Style="{StaticResource Hint}" />
+                        </StackPanel>
+                    </CheckBox>
+                    <CheckBox x:Name="TorrentBypassVpnCheck" Margin="0,12,0,0">
+                        <StackPanel>
+                            <TextBlock Text="Торренты мимо VPN" />
+                            <TextBlock Text="Как в qBittorrent: торренты идут через сетевую карту компьютера, а не через туннель VPN. Включите, если VPN блокирует торренты. Пиры и трекеры увидят ваш настоящий IP."
+                                       Style="{StaticResource Hint}" />
+                        </StackPanel>
+                    </CheckBox>
+                </StackPanel>
             </Grid>
         </Border>
 

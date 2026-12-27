@@ -23,6 +23,11 @@ public sealed record AppSettings
     /// отдаёт («не робот», возраст), yt-dlp качает от имени аккаунта. Выключено — файл кук удаляется.
     /// </summary>
     public bool UseYouTubeAccount { get; init; }
+    /// <summary>
+    /// «Торренты мимо VPN»: торренты идут через сетевую карту, а не туннель VPN (как в qBittorrent) — для VPN,
+    /// который режет BitTorrent. Пиры и трекеры видят настоящий IP, поэтому по умолчанию выключено.
+    /// </summary>
+    public bool TorrentBypassVpn { get; init; }
     /// <summary>Версия формата файла; 0 — файл старой версии (до автоподбора соединений). Пишется при сохранении.</summary>
     public int SettingsVersion { get; init; }
 
@@ -47,6 +52,7 @@ public sealed record AppSettings
             MaxActiveDownloads = s.MaxActiveDownloads,
             VideoQuality = s.VideoQuality,
             YouTubeCookiesFile = s.UseYouTubeAccount ? YouTubeCookies.PathIn(stateFolder) : null,
+            TorrentBypassVpn = s.TorrentBypassVpn,
         };
     }
 }

@@ -140,6 +140,58 @@ public sealed class TorrentTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task NothingAnswers_PastTheVpn_SaysTheNetworkItselfBlocks()
+    {
+        var manager = await NewManager(Options((IPEndPoint?)null) with
+        {
+            TorrentBypassVpn = true,
+            TorrentDirectRouteOverride = DirectRouteTests.Loopback(),
+            TorrentBlockedAfter = TimeSpan.FromSeconds(1),
+        });
+        var hash = Convert.ToHexString(TestData.Random(20, 17));
+        var tracker = Uri.EscapeDataString($"http://127.0.0.1:{TorrentSeeder.FreePort()}/announce");
+        manager.Add(new DownloadRequest(new Uri($"magnet:?xt=urn:btih:{hash}&dn=blocked&tr={tracker}")));
+
+        await WaitFor(manager, s => s.Single().StatusText == TorrentJob.BlockedDirectText);
+    }
+
+    [Fact]
+    public async Task BypassVpn_DownloadsThroughTheDirectRoute()
+    {
+        var content = TestData.Random(4 * MB + 777, 21);
+        var seeder = await Seed("direct", new() { ["direct.bin"] = content });
+        var route = DirectRouteTests.Loopback();
+        var manager = await NewManager(Options(seeder) with { TorrentBypassVpn = true, TorrentDirectRouteOverride = route });
+
+        manager.Add(new DownloadRequest(new Uri(await TorrentFile(seeder))));
+        var snap = (await WaitFor(manager, s => s.Single().Status == DownloadStatus.Completed)).Single();
+
+        Assert.Equal(TestData.Sha256(content), TestData.Sha256(snap.FilePath!));
+        Assert.Equal(route, manager.Torrents.Direct);
+        Assert.True(_log.Contains("Info", "past the VPN through loopback (127.0.0.1)"));
+    }
+
+    [Fact]
+    public async Task BypassVpn_SwitchedOnMidDownload_RestartsTheTorrentOnTheDirectRoute()
+    {
+        var content = TestData.Random(10 * MB, 22);
+        var seeder = await Seed("switch", new() { ["switch.bin"] = content });
+        var options = Options(Throttle(seeder, 2 * MB));
+        var manager = await NewManager(options);
+
+        manager.Add(new DownloadRequest(new Uri(await TorrentFile(seeder))));
+        await WaitFor(manager, s => s.Single().DownloadedBytes > MB);
+        Assert.Null(manager.Torrents.Direct);
+
+        manager.ApplyOptions(options with { TorrentBypassVpn = true, TorrentDirectRouteOverride = DirectRouteTests.Loopback() });
+        var snap = (await WaitFor(manager, s => s.Single().Status == DownloadStatus.Completed)).Single();
+
+        Assert.Equal(TestData.Sha256(content), TestData.Sha256(snap.FilePath!));
+        Assert.NotNull(manager.Torrents.Direct);
+        Assert.True(_log.Contains("Info", "restarting for the new network setting"));
+    }
+
+    [Fact]
     public async Task Pause_KeepsData_ResumeFinishesWithoutDownloadingAgain()
     {
         var content = TestData.Random(10 * MB, 7);

@@ -103,6 +103,8 @@
             <StackPanel>
                 <CheckBox x:Name="TorrentsCheck" Content="Открывать magnet и .torrent в Spark" />
                 <TextBlock Text="Magnet-ссылки из браузера и двойной клик по .torrent-файлу запускают загрузку в Spark" Classes="hint" Margin="28,0,0,0" />
+                <CheckBox x:Name="TorrentBypassVpnCheck" Content="Торренты мимо VPN" Margin="0,12,0,0" />
+                <TextBlock Text="Как в qBittorrent: торренты идут через сетевую карту компьютера, а не через туннель VPN. Включите, если VPN блокирует торренты. Пиры и трекеры увидят ваш настоящий IP." Classes="hint" Margin="28,0,0,0" />
             </StackPanel>
         </Border>
 
